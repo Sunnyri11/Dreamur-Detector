@@ -19,6 +19,8 @@ MAX_BYTES_DESCOMPRIMIDO = 600 * 1024 * 1024
 
 EXT_IMAGEN = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp")
 FORMATOS = ("imagen", "dicom", "nifti", "zip")
+MAX_PDF_IMAGENES = 300
+MIN_LADO_PDF = 64  # descarta logos, íconos y líneas decorativas
 
 
 class ArchivoNoSoportado(ValueError):
@@ -27,6 +29,8 @@ class ArchivoNoSoportado(ValueError):
 
 def detectar_formato(nombre: str | None, data: bytes) -> str:
     n = (nombre or "").lower()
+    if n.endswith(".pdf") or data[:5] == b"%PDF-":
+        return "pdf"
     if n.endswith((".nii.gz", ".nii")):
         return "nifti"
     if n.endswith(".zip"):
@@ -246,6 +250,53 @@ def _nifti_archivo(data: bytes, nombre: str, max_cortes: int, indice):
     return [corte_nifti(arr, k, lo, hi) for k in idx], {"n_cortes_total": n, "indices": idx}
 
 
+# ---------------------------------------------------------------- PDF (imágenes incrustadas)
+def imagenes_pdf(data: bytes) -> list[Image.Image]:
+    """Extrae las imágenes raster incrustadas en un PDF, en orden de página. No renderiza páginas:
+    un PDF con solo gráficos vectoriales (o sin imágenes) da lista vacía."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        raise ArchivoNoSoportado("Este servidor no tiene instalado pypdf (necesario para leer PDF)")
+    try:
+        lector = PdfReader(io.BytesIO(data))
+        if lector.is_encrypted and not lector.decrypt(""):
+            raise ArchivoNoSoportado("El PDF está protegido con contraseña")
+        salida, vistos = [], set()
+        for pagina in lector.pages:
+            try:
+                imagenes = list(pagina.images)
+            except Exception:
+                continue  # una página rara no debe tumbar todo el documento
+            for im in imagenes:
+                try:
+                    pil = _cargar_imagen(im.data)
+                except ArchivoNoSoportado:
+                    continue
+                if min(pil.size) < MIN_LADO_PDF:
+                    continue
+                huella = (pil.size, hash(pil.tobytes()[:4096]))
+                if huella in vistos:  # la misma imagen repetida en varias páginas
+                    continue
+                vistos.add(huella)
+                salida.append(pil)
+                if len(salida) >= MAX_PDF_IMAGENES:
+                    return salida
+        return salida
+    except ArchivoNoSoportado:
+        raise
+    except Exception:
+        raise ArchivoNoSoportado("No se pudo leer el PDF")
+
+
+def _pdf_archivo(data: bytes, max_cortes: int, indice):
+    imgs = imagenes_pdf(data)
+    if not imgs:
+        raise ArchivoNoSoportado("El PDF no contiene imágenes (¿es un documento escaneado como texto o solo gráficos?)")
+    idx = [indice] if indice is not None and 0 <= indice < len(imgs) else _indices(len(imgs), max_cortes, 0.0, 1.0)
+    return [imgs[i] for i in idx], {"n_cortes_total": len(imgs), "indices": idx}
+
+
 # ---------------------------------------------------------------- API pública
 def cargar_cortes(data: bytes, nombre: str = "", max_cortes: int = MAX_CORTES, indice: int | None = None):
     """Devuelve (lista de imágenes PIL RGB, meta). `indice` fuerza un corte concreto (volúmenes)."""
@@ -256,6 +307,8 @@ def cargar_cortes(data: bytes, nombre: str = "", max_cortes: int = MAX_CORTES, i
         cortes, meta = _dicom_archivo(data, max_cortes, indice)
     elif formato == "zip":
         cortes, meta = _zip_archivo(data, max_cortes, indice)
+    elif formato == "pdf":
+        cortes, meta = _pdf_archivo(data, max_cortes, indice)
     else:
         cortes, meta = _nifti_archivo(data, nombre, max_cortes, indice)
     if not cortes:

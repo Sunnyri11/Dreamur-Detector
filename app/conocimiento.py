@@ -52,6 +52,28 @@ TIPOS_INFO = {
         ],
         "pronostico_general": "En general bueno: muchos se controlan con medicación, cirugía o radiocirugía.",
     },
+    "tumor_sin_tipo": {
+        "resumen": ("El modelo encontró un patrón que en sus datos de entrenamiento estaba marcado como tumor, pero sin "
+                    "precisar de qué tipo. En una tomografía, otras lesiones (por ejemplo una hemorragia) pueden verse "
+                    "parecidas, por lo que este resultado necesita confirmación."),
+        "recomendaciones": [
+            "Consulta prioritaria con neurología / neurocirugía y valoración de la imagen por un neurorradiólogo.",
+            "Una resonancia (con contraste) permite caracterizar mejor la lesión y distinguir su tipo.",
+            "Lleva todos los estudios previos para comparar.",
+        ],
+        "pronostico_general": "No se puede estimar: depende del tipo de lesión, que esta imagen no permite determinar.",
+    },
+    "otro_no_clasificado": {
+        "resumen": ("El modelo ve una zona sospechosa, pero no se parece lo bastante a ninguno de los tipos que "
+                    "aprendió (glioma, meningioma, tumor de hipófisis, metástasis). Puede ser otro tipo de tumor, una "
+                    "lesión que no es tumoral, o una imagen distinta a las de su entrenamiento."),
+        "recomendaciones": [
+            "Valoración prioritaria de la imagen por un neurorradiólogo: el modelo no puede clasificar esta lesión.",
+            "Una resonancia con contraste y, según el caso, otros estudios ayudan a caracterizarla.",
+            "Lleva todos los estudios previos para comparar.",
+        ],
+        "pronostico_general": "No se puede estimar: el tipo de lesión no está determinado.",
+    },
     "metastasis_cerebral": {
         "resumen": ("Son depósitos de células de un cáncer que empezó en otro órgano (pulmón, mama, piel, etc.). "
                     "Pueden ser únicas o múltiples."),

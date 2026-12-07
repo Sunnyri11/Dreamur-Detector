@@ -13,6 +13,7 @@ import torch.nn.functional as F
 from torchvision import models, transforms
 
 from . import taxonomy as tx
+from .config import settings
 
 IMG = 224
 _MEAN, _STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
@@ -130,16 +131,27 @@ class Predictor:
         agg = {h: p[top].mean(0) for h, p in probs.items()}
 
         tipo = self._salida("tipo", agg["tipo"])
+        idx_cam = tipos.index(tipo["clase"])          # la clase REAL del modelo (para Grad-CAM) aunque luego se reetiquete
+
+        # --- ¿el modelo duda o la imagen no se parece a lo que conoce? ---
+        # Sin reentrenar y sin inventar clases: si hay zona sospechosa pero la confianza es baja o el modelo duda entre
+        # dos tipos, se informa «tipo no reconocido» en vez de forzar una de las clases aprendidas.
+        ev = tx.evaluar_duda(agg["tipo"], tipos, settings.umbral_confianza, settings.umbral_margen)
+        duda, margen, sospecha, no_reconocido = ev["duda"], ev["margen"], ev["sospecha"], ev["no_reconocido"]
+        if no_reconocido:
+            tipo = {"clase": tx.OTRO, "confianza": sospecha, "probabilidades": tipo["probabilidades"],
+                    "reetiquetado_desde": tipo["clase"]}
         tumor = tx.es_tumor(tipo["clase"])
         out = {"tipo": tipo, "malignidad": None, "prob_maligno": None, "grado": None, "grado_oms": None,
-               "corte_representativo": rep, "n_cortes": len(imgs)}
+               "corte_representativo": rep, "n_cortes": len(imgs), "no_concluyente": bool(duda),
+               "margen_tipo": margen, "sospecha": sospecha}
 
         # --- malignidad ---
         if not tumor:
             m = {"clase": tx.MALIGNIDAD_POR_TIPO.get(tipo["clase"], "no_tumoral"), "confianza": tipo["confianza"],
                  "probabilidades": None, "fuente": "conocimiento_general"}
             out["malignidad"], out["prob_maligno"] = m, 0.0
-        elif "malignidad" in agg:
+        elif settings.cabezas_experimentales and "malignidad" in agg and not no_reconocido:   # tipo no reconocido: no se estima malignidad
             m = self._salida("malignidad", agg["malignidad"])
             m["fuente"] = "modelo"
             out["malignidad"], out["prob_maligno"] = m, float(m["probabilidades"].get("maligno", 0.0))
@@ -153,9 +165,10 @@ class Predictor:
                                             if tx.MALIGNIDAD_POR_TIPO[c] == "maligno"))
         # --- grado (solo si hay tumor y el modelo aprendió esa cabeza) ---
         for h in tx.HEADS_GRADO:
-            if tumor and h in agg:
+            if settings.cabezas_experimentales and tumor and not no_reconocido and h in agg:   # el grado de un tipo que no se reconoció no tiene sentido
                 out[h] = self._salida(h, agg[h])
 
-        out["cam"] = gradcam(self.net, x[rep:rep + 1], "tipo", tipos.index(tipo["clase"]))
-        out["probabilidades_por_cabeza"] = {h: {c: float(v) for c, v in zip(self.heads[h], agg[h])} for h in agg}
+        out["cam"] = gradcam(self.net, x[rep:rep + 1], "tipo", idx_cam)
+        out["probabilidades_por_cabeza"] = {h: {c: float(v) for c, v in zip(self.heads[h], agg[h])} for h in agg
+                                            if h == "tipo" or settings.cabezas_experimentales}
         return out

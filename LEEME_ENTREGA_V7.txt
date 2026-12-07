@@ -1,0 +1,30 @@
+ENTREGA V7 - archivos que NO estan (o estan distintos) en la rama Dreamur-Detector de GitHub
+===========================================================================================
+Contenido del zip = solo lo nuevo/modificado, con las mismas rutas del repositorio.
+Ver lista_archivos.txt. Ademas:  detector.env (Oracle)  y  .env.ejemplo (PC).
+
+1) SUBIR A GITHUB (en la carpeta del repo, rama Dreamur-Detector)
+   git checkout Dreamur-Detector
+   git pull
+   (descomprime el zip encima, aceptando reemplazar)
+   git rm app/gemma.py            # ya no se usa; ningun archivo lo importa
+   git add -A
+   git reset detector.env .env.ejemplo   # el .env.ejemplo si puede subirse; detector.env NO (secretos)
+   git commit -m "Detector v7: augmentacion de craneo, evaluacion por fuente, BraTS-MEN, cabezas experimentales apagadas"
+   git push origin Dreamur-Detector
+   (Si quieres subir tambien .env.ejemplo: git add .env.ejemplo antes del commit.)
+
+2) ORACLE CLOUD
+   - Traer el codigo:      cd /opt/dreamur-detector && git pull origin Dreamur-Detector   (ajusta la ruta a la tuya)
+   - Dependencias nuevas:  pip install -r requirements.txt     (se agrego una libreria)
+   - Variables:            sudo cp detector.env /etc/dreamur/detector.env  y rellenar los CAMBIAR
+                           sudo chmod 600 /etc/dreamur/detector.env
+   - Reiniciar:            sudo systemctl restart dreamur-detector
+   - Comprobar:            curl https://TU_DOMINIO/health   y   /modelos
+
+3) ACTIVAR LA V7 (despues del paso 2)
+   BEGIN;
+   UPDATE modelo_versiones SET activo=false WHERE modalidad='mri';
+   UPDATE modelo_versiones SET activo=true  WHERE modalidad='mri' AND version=7;
+   COMMIT;
+   sudo systemctl restart dreamur-detector

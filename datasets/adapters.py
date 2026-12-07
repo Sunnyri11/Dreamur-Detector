@@ -54,6 +54,15 @@ FUENTES = {
                   licencia="Ver términos en Synapse",
                   notas="MRI multisecuencia con máscaras; gliomas con grado LGG/HGG (ediciones antiguas), meningiomas "
                         "y metástasis (BraTS 2023). Usar con scripts/manifest_volumenes.py."),
+    "brainmetshare": dict(nombre="BrainMetShare (Stanford AIMI)", url="https://aimi.stanford.edu/datasets/brainmetshare",
+                          licencia="Ver términos de uso en la página del dataset (Stanford AIMI / Redivis)",
+                          notas="156 estudios de RM con metástasis cerebrales y segmentaciones hechas por radiólogos. "
+                                "Se convierte a pocos cortes PNG por caso con scripts/convertir_volumenes_png.py."),
+    "brats_men": dict(nombre="BraTS 2023 Meningioma (Synapse)", url="https://www.synapse.org/brats2023",
+                      licencia="Ver términos en Synapse (el artículo del dataset no indica licencia)",
+                      notas="Meningiomas preoperatorios con máscaras y 4 secuencias (t1c, t1n, t2f, t2w). El artículo "
+                            "indica grado OMS para ~800 de los 1.141 casos públicos. Se convierte con "
+                            "scripts/convertir_volumenes_png.py y un CSV caso,tipo,grado_oms,malignidad."),
     "ucsf_pdgm": dict(nombre="UCSF-PDGM (TCIA)", url="https://www.cancerimagingarchive.net/collection/ucsf-pdgm/",
                       licencia="Ver términos en TCIA", notas="Gliomas difusos con grado OMS y marcadores moleculares "
                                                              "(no verificado en esta sesión: confirma los campos)."),
@@ -63,6 +72,11 @@ FUENTES = {
                     url="https://figshare.com/collections/The_LUMIERE_Dataset_Longitudinal_Glioblastoma_MRI_with_Expert_RANO_Evaluation/5904905",
                     licencia="Ver página en figshare",
                     notas="Glioblastoma con estudios seriados y evaluación RANO: sirve para entrenar la progresión."),
+    "ct_kaggle": dict(nombre="Brain Tumor CT scan Images (Kaggle, murtozalikhon)",
+                      url="https://www.kaggle.com/datasets/murtozalikhon/brain-tumor-multimodal-image-ct-and-mri",
+                      licencia="Ver página del dataset en Kaggle (no verificada)",
+                      notas="Tomografías etiquetadas solo Healthy / Tumor, sin tipo ni ID de paciente. Origen y método de "
+                            "etiquetado sin verificar; varias 'Tumor' parecen hemorragias. Requiere revisión médica."),
     "manifest": dict(nombre="Manifiesto propio (CSV)", url=None, licencia="Según el dataset de origen",
                      notas="Para BraTS, UCSF-PDGM, UPENN-GBM, LUMIERE y datos propios."),
 }
@@ -87,6 +101,29 @@ def brain_kaggle(raiz: Path) -> Iterator[Muestra]:
                 if tipo:
                     for p in _imagenes(cd):
                         yield Muestra(p, tipo, "mri", split=split, notas=f"{nombre}/{cd.name.lower()}")
+
+
+# ------------------------------------------------------------------ Brain Tumor CT scan Images (Kaggle)
+def ct_kaggle(raiz: Path) -> Iterator[Muestra]:
+    """Carpeta con subcarpetas Healthy/ y Tumor/ de TOMOGRAFÍAS (se acepta la raíz del dataset: busca
+    'Brain Tumor CT scan Images'). Solo hay sano/tumor, así que el tumor queda como 'tumor_sin_tipo': NO se inventa
+    glioma/meningioma. El dataset no trae paciente; las imágenes vienen en pares con el mismo nombre y distinta extensión
+    (p. ej. 'ct_tumor (6).jpg' y 'ct_tumor (6).png'), por eso se agrupan por nombre para que un par no se reparta
+    entre entrenamiento y prueba."""
+    mapa = {"healthy": "sin_tumor", "tumor": "tumor_sin_tipo"}
+    bases = [d for d in _dirs(raiz, "brain tumor ct scan images")] or [raiz]
+    vistos = set()
+    for base in bases:
+        for cd in sorted(p for p in base.iterdir() if p.is_dir()):
+            tipo = mapa.get(cd.name.lower())
+            if not tipo:
+                continue
+            for p in _imagenes(cd):
+                if p in vistos:
+                    continue
+                vistos.add(p)
+                yield Muestra(p, tipo, "tc", grupo_ref=f"ct_kaggle:{cd.name.lower()}:{p.stem.lower()}",
+                              notas=f"ct_kaggle/{cd.name.lower()}")
 
 
 # ------------------------------------------------------------------ manifiesto CSV genérico
@@ -114,4 +151,4 @@ def manifest(raiz: Path, archivo_csv: Path) -> Iterator[Muestra]:
                           notas=f"manifest:{archivo_csv.name}")
 
 
-ADAPTADORES = {"brain_kaggle": brain_kaggle}
+ADAPTADORES = {"brain_kaggle": brain_kaggle, "ct_kaggle": ct_kaggle}

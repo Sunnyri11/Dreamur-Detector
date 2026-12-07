@@ -45,20 +45,18 @@ class _Settings:
 
     # --- opcionales ---
     @property
+    def cabezas_experimentales(self) -> bool:
+        """CABEZAS_EXPERIMENTALES=1 usa las cabezas aprendidas de malignidad, grado y grado_oms. Por defecto NO (0): esas
+        cabezas no superaron la evaluación por fuente y no deben mostrarse como dato clínico."""
+        return os.environ.get("CABEZAS_EXPERIMENTALES", "0") == "1"
+
+    @property
     def s3_region(self) -> str:
-        return os.environ.get("S3_REGION", "auto")
+        return os.environ.get("S3_REGION", "us-east-2")
 
     @property
     def cache_dir(self) -> Path:
         return Path(os.environ.get("CACHE_DIR", "./cache"))
-
-    @property
-    def gemma_api_key(self) -> str | None:
-        return os.environ.get("GEMMA_API_KEY") or None
-
-    @property
-    def gemma_model(self) -> str:
-        return os.environ.get("GEMMA_MODEL", "gemma-3-27b-it")
 
     @property
     def backbone(self) -> str:
@@ -71,6 +69,16 @@ class _Settings:
     @property
     def max_bytes_estudio(self) -> int:
         return int(os.environ.get("MAX_MB_ESTUDIO", "200")) * 1024 * 1024
+
+    @property
+    def umbral_confianza(self) -> float:
+        """Debajo de esta confianza (y con zona sospechosa) el tipo se informa como 'no reconocido'."""
+        return float(os.environ.get("UMBRAL_CONFIANZA", "0.60"))
+
+    @property
+    def umbral_margen(self) -> float:
+        """Si la 1ª y la 2ª clase difieren menos que esto, el modelo duda entre dos tipos."""
+        return float(os.environ.get("UMBRAL_MARGEN", "0.15"))
 
     @property
     def reentrenar_habilitado(self) -> bool:

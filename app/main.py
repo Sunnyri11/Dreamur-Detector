@@ -2,19 +2,22 @@
 
 Quien llama (el backend) es responsable de comprobar que el usuario tiene permiso sobre el estudio / paciente.
 """
+import base64
 import hmac
+import io
 import logging
 import uuid
+import zipfile
 from datetime import date
 from typing import Optional
 
 import numpy as np
 import psycopg
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Response, UploadFile
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import conocimiento, db, gemma, history, readers, registry, storage, training, viz
+from . import conocimiento, db, history, readers, registry, storage, training, viz
 from . import taxonomy as tx
 from .config import settings
 
@@ -56,11 +59,19 @@ def _publico(pred: dict) -> dict:
     return {k: v for k, v in pred.items() if k != "cam"}
 
 
-def _zonas_y_overlay(pred: dict, img):
+def _modo_visual(modo: str) -> str:
+    m = (modo or "calor").strip().lower()
+    if m not in viz.MODOS_VISUALES:
+        raise HTTPException(422, f"modo_visual debe ser uno de {list(viz.MODOS_VISUALES)}")
+    return m
+
+
+def _zonas_y_overlay(pred: dict, img, modo: str = "calor"):
     tumor = tx.es_tumor(pred["tipo"]["clase"])
     zonas = viz.cam_to_boxes(pred["cam"]) if tumor else []
     nombre = tx.TIPOS[pred["tipo"]["clase"]][0]
-    return zonas, viz.overlay_png(img, pred["cam"], zonas, f"{nombre} {pred['tipo']['confianza']:.0%}")
+    return zonas, viz.overlay_png(img, pred["cam"], zonas, f"{nombre} {pred['tipo']['confianza']:.2f}" if modo == "caja"
+                                  else f"{nombre} {pred['tipo']['confianza']:.0%}", modo=modo)
 
 
 @app.get("/health")
@@ -83,24 +94,29 @@ def catalogo(_=Depends(auth)):
 
 
 @app.post("/predecir")
-def predecir(archivo: UploadFile = File(...), modalidad: str = Form("mri"), _=Depends(auth)):
+def predecir(archivo: UploadFile = File(...), modalidad: str = Form("mri"), modo_visual: str = Form("calor"),
+             _=Depends(auth)):
     """Prueba rápida con un archivo suelto (imagen, DICOM, NIfTI o ZIP). NO guarda nada y no usa historial."""
     dom = _modalidad_ok(modalidad)
+    modo_visual = _modo_visual(modo_visual)
     data = archivo.file.read(settings.max_bytes_estudio + 1)
     if len(data) > settings.max_bytes_estudio:
         raise HTTPException(413, f"Archivo demasiado grande (máx. {settings.max_bytes_estudio // (1024 * 1024)} MB)")
     predictor = _predictor(dom)
     cortes, meta = _leer(data, archivo.filename or "", settings.max_cortes)
     pred = predictor.predecir(cortes)
-    zonas, png = _zonas_y_overlay(pred, cortes[pred["corte_representativo"]])
-    informe = gemma.redactar_informe(pred, None, len(zonas))
+    zonas, png = _zonas_y_overlay(pred, cortes[pred["corte_representativo"]], modo_visual)
+    informe = conocimiento.informe_base(pred, None)
+    indices = meta.get("indices") or [0]
+    rep_pos = min(pred["corte_representativo"], len(indices) - 1)
     return {"modelo_version": predictor.version, "modalidad": dom, "archivo": meta, "resultado": _publico(pred),
-            "zonas": zonas, "informe": informe, "overlay_base64": viz.a_base64(png)}
+            "corte_original": indices[rep_pos], "zonas": zonas, "informe": informe, "overlay_base64": viz.a_base64(png)}
 
 @app.post("/predict")
-def predict_compat(file: UploadFile = File(...), region: str = Form("cerebro"), _=Depends(auth)):
+def predict_compat(file: UploadFile = File(...), region: str = Form("cerebro"), modalidad: str = Form("mri"),
+                   modo_visual: str = Form("calor"), _=Depends(auth)):
     """Puente para el backend .NET: reutiliza la lógica de /predecir y adapta el JSON."""
-    res = predecir(archivo=file, modalidad="mri")
+    res = predecir(archivo=file, modalidad=modalidad, modo_visual=modo_visual)
     pred = res["resultado"]
     tipo_info = pred["tipo"]
     probs = pred.get("probabilidades_por_cabeza", {}).get("tipo") or tipo_info.get("probabilidades") or {}
@@ -111,20 +127,87 @@ def predict_compat(file: UploadFile = File(...), region: str = Form("cerebro"), 
 
     return {
         "imagen_valida": True,
-        "tipo_imagen": "resonancia_cerebral",
+        "tipo_imagen": "tc_cerebral" if res["modalidad"] == "tc" else "resonancia_cerebral",
         "mensaje": None,
         "tipo_tumor": tipo_info["clase"],
         "confianza": tipo_info["confianza"],
         "probabilidades": probs,
         "zonas": res["zonas"],
-        "modelo_version": ver_num
+        "modelo_version": ver_num,
+        "modalidad": res["modalidad"],
+        "n_cortes": res["archivo"].get("n_cortes_total", 1),
+        "cortes_analizados": len(res["archivo"].get("indices", [])) or 1,
+        "corte_representativo": res["corte_original"],
+        "overlay_base64": res["overlay_base64"],
+        # Datos para explicar el hallazgo (el backend los guarda y el visor 3D los muestra al tocar el tumor).
+        "malignidad": (pred.get("malignidad") or {}).get("clase"),
+        "malignidad_fuente": (pred.get("malignidad") or {}).get("fuente"),
+        "prob_maligno": pred.get("prob_maligno"),
+        "grado": (pred.get("grado") or {}).get("clase"),
+        "grado_oms": (pred.get("grado_oms") or {}).get("clase"),
+        "area_zonas": viz.area_total(res["zonas"]),
+        "informe": res["informe"],
     }
+
+
+# ---------------------------------------------------------------- PDF con varias resonancias
+@app.post("/pdf/imagenes")
+def pdf_imagenes(archivo: UploadFile = File(...), miniaturas: int = Form(24), _=Depends(auth)):
+    """Cuenta las imágenes de un PDF y devuelve miniaturas para que el usuario elija: todas o solo una."""
+    data = archivo.file.read(settings.max_bytes_estudio + 1)
+    if len(data) > settings.max_bytes_estudio:
+        raise HTTPException(413, "Archivo demasiado grande")
+    try:
+        imgs = readers.imagenes_pdf(data)
+    except readers.ArchivoNoSoportado as e:
+        raise HTTPException(422, str(e))
+    if not imgs:
+        raise HTTPException(422, "El PDF no contiene imágenes de resonancia o tomografía que se puedan extraer")
+    out = []
+    for i, im in enumerate(imgs[:max(1, min(miniaturas, 60))]):
+        t = im.copy()
+        t.thumbnail((160, 160))
+        buf = io.BytesIO()
+        t.save(buf, "JPEG", quality=70)
+        out.append({"indice": i, "ancho": im.width, "alto": im.height,
+                    "miniatura_base64": base64.b64encode(buf.getvalue()).decode()})
+    return {"n_imagenes": len(imgs), "miniaturas": out}
+
+
+@app.post("/pdf/extraer")
+def pdf_extraer(archivo: UploadFile = File(...), modo: str = Form("todas"), indice: int = Form(0), _=Depends(auth)):
+    """modo=todas -> ZIP con PNG numerados (un estudio con todos los cortes). modo=una -> el PNG elegido."""
+    data = archivo.file.read(settings.max_bytes_estudio + 1)
+    if len(data) > settings.max_bytes_estudio:
+        raise HTTPException(413, "Archivo demasiado grande")
+    try:
+        imgs = readers.imagenes_pdf(data)
+    except readers.ArchivoNoSoportado as e:
+        raise HTTPException(422, str(e))
+    if not imgs:
+        raise HTTPException(422, "El PDF no contiene imágenes que se puedan extraer")
+    if modo == "una":
+        if not 0 <= indice < len(imgs):
+            raise HTTPException(422, f"Índice fuera de rango (0-{len(imgs) - 1})")
+        buf = io.BytesIO()
+        imgs[indice].save(buf, "PNG")
+        return Response(buf.getvalue(), media_type="image/png",
+                        headers={"X-N-Imagenes": str(len(imgs)), "X-Indice": str(indice)})
+    if modo != "todas":
+        raise HTTPException(422, "modo debe ser 'todas' o 'una'")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:  # PNG ya está comprimido
+        for i, im in enumerate(imgs):
+            b = io.BytesIO()
+            im.save(b, "PNG")
+            zf.writestr(f"corte_{i:04d}.png", b.getvalue())
+    return Response(buf.getvalue(), media_type="application/zip", headers={"X-N-Imagenes": str(len(imgs))})
 
 class AnalizarIn(BaseModel):
     estudio_id: uuid.UUID
     solicitado_por: Optional[uuid.UUID] = None
     incluir_overlay_base64: bool = False
-    usar_gemma: bool = True
+    modo_visual: str = "calor"   # calor | caja | infrarrojo (solo cambia cómo se dibuja; el diagnóstico es el mismo)
 
 
 def _historial_previo(cur, paciente_id, modalidad, estudio_id, hasta: date):
@@ -192,7 +275,7 @@ def analizar(body: AnalizarIn, _=Depends(auth)):
     pred = predictor.predecir(cortes)
     rep = pred["corte_representativo"]
     archivo_rep, corte_rep = origen[rep]
-    zonas, png = _zonas_y_overlay(pred, cortes[rep])
+    zonas, png = _zonas_y_overlay(pred, cortes[rep], _modo_visual(body.modo_visual))
     area = viz.area_total(zonas)
     fecha = est["fecha_estudio"] or (date.fromisoformat(fecha_dicom) if fecha_dicom else date.today())
 
@@ -204,7 +287,7 @@ def analizar(body: AnalizarIn, _=Depends(auth)):
     try:
         with db.cursor() as cur:
             evolucion = _evolucion(cur, est, dom, pred, area, fecha)
-            informe = gemma.redactar_informe(pred, evolucion, len(zonas), body.usar_gemma)
+            informe = conocimiento.informe_base(pred, evolucion)
             cur.execute(
                 "INSERT INTO detecciones (id, estudio_id, archivo_id, modelo_version_id, modalidad, tiene_tumor, tipo_tumor, "
                 "malignidad, malignidad_fuente, prob_maligno, grado, grado_oms, confianza, probabilidades, n_cortes, "

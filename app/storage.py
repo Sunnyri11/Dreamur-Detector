@@ -1,4 +1,4 @@
-"""Acceso al bucket de Cloudflare R2 (API compatible con S3). Imágenes y pesos viven aquí."""
+"""Acceso a Neon Object Storage (API compatible con S3). Imágenes y pesos viven aquí."""
 import os
 import threading
 import uuid
@@ -23,7 +23,10 @@ def client():
                 region_name=settings.s3_region,
                 aws_access_key_id=settings.s3_access_key_id,
                 aws_secret_access_key=settings.s3_secret_access_key,
-                config=Config(signature_version="s3v4", retries={"max_attempts": 5, "mode": "standard"}),
+                config=Config(signature_version="s3v4", retries={"max_attempts": 5, "mode": "standard"},
+                              s3={"addressing_style": "path"},  # Neon exige path-style
+                              request_checksum_calculation="when_required",
+                              response_checksum_validation="when_required"),
             )
         return _client
 

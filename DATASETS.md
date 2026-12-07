@@ -75,3 +75,38 @@ Tipos válidos: `glioma`, `meningioma`, `pituitario`, `metastasis_cerebral`, `si
 - **Datos de pocos centros y equipos:** funcionan peor con otras máquinas y poblaciones.
 - **Resolución y secuencias mezcladas:** mezclar T1, T1c, T2 y FLAIR en un solo modelo baja la precisión; la columna `secuencia` queda registrada para poder separarlas más adelante.
 - **Benigno/maligno y grado por imagen no sustituyen a la patología.**
+
+
+## Usar dos datasets de MRI a la vez (Kaggle + Cheng)
+Se cargan los dos en la misma tabla y el entrenamiento los mezcla (`train.py --modalidad mri` lee todo lo etiquetado):
+1. `ingest --adaptador brain_kaggle ...` (4 clases, incluye "sin tumor").
+2. `convertir_cheng` + `ingest --adaptador manifest ... --fuente-codigo cheng` (3 tipos, con paciente).
+
+**Ojo con el solapamiento:** hasta donde sé, el dataset de Kaggle (Nickparvar) se armó recopilando, entre otras fuentes, el
+de figshare/Cheng. Es decir, parte de las imágenes de Cheng pueden estar ya en Kaggle (reescaladas o recodificadas, así que la
+deduplicación por hash **no** las detecta). Consecuencia: la prueba puede quedar inflada si la misma imagen cae en
+entrenamiento y en prueba. Por eso: evalúa con casos que no vengan de ninguno de los dos (los de tu hospital) y no tomes el
+porcentaje de la prueba como precisión real. (No pude abrir la página de Kaggle para confirmarlo: verifícalo en su descripción.)
+
+## Tomografía (TC)
+El flujo ya está listo: al subir con modalidad `tc` se usa el modelo de TC. Mientras no exista uno entrenado, el Detector
+responde 503 "sin modelo" para TC y la MRI no se ve afectada. Cuando tengas TC etiquetadas: `ingest --adaptador manifest`
+con la columna `modalidad=tc` y luego `train --modalidad tc`.
+
+## PDF con varias imágenes
+El Detector extrae las imágenes incrustadas del PDF (no renderiza páginas: un PDF solo con gráficos vectoriales no sirve).
+`/pdf/imagenes` cuenta y da miniaturas; `/pdf/extraer` devuelve todas (ZIP) o una (PNG). Un estudio con "todas" se analiza con
+hasta `MAX_CORTES` cortes repartidos (por defecto 12; sube la variable si quieres más, con más tiempo de CPU).
+
+## Tomografía: "Brain Tumor CT scan Images" (Kaggle, murtozalikhon)
+Solo trae `Healthy/` y `Tumor/` (sin tipo ni paciente). Se carga como modalidad `tc`; el tumor queda como `tumor_sin_tipo`
+(no se inventa glioma/meningioma). Las imágenes vienen en pares con el mismo nombre y distinta extensión, por eso el adaptador
+las agrupa por nombre para que no se repartan entre entrenamiento y prueba.
+**Advertencia:** varias imágenes "Tumor" parecen hemorragias y el origen/etiquetado no está verificado. Pide a un radiólogo que
+revise ~100 antes de dar el modelo por bueno, y valida con casos que no vengan de este dataset.
+
+```
+python -m scripts.init_db                                  # siembra el tipo nuevo y la fuente (seguro de repetir)
+python -m scripts.ingest --adaptador ct_kaggle --root "C:\Users\ALUMNO\Downloads\archive\Dataset\Brain Tumor CT scan Images"
+python -m scripts.train --modalidad tc
+```

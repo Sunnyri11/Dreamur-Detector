@@ -15,18 +15,14 @@ services:
         sync: false
       - key: S3_ENDPOINT
         sync: false
-      - key: S3_REGION
-        value: auto
+      - key: S3_REGION        # Neon Object Storage
+        value: us-east-2
       - key: S3_BUCKET
         sync: false
       - key: S3_ACCESS_KEY_ID
         sync: false
       - key: S3_SECRET_ACCESS_KEY
         sync: false
-      - key: GEMMA_API_KEY      # opcional: sin ella se usa la plantilla de texto
-        sync: false
-      - key: GEMMA_MODEL
-        value: gemma-3-27b-it
       - key: BACKBONE
         value: resnet18
       - key: MAX_CORTES

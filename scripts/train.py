@@ -14,8 +14,10 @@ def main():
     ap.add_argument("--epochs", type=int, default=8)
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--activar", choices=["auto", "si", "no"], default="auto")
+    ap.add_argument("--aug-craneo", action="store_true",
+                    help="Aumento cráneo sí/no: evita que el modelo use el cráneo como pista (mezcla fuentes con y sin cráneo)")
     a = ap.parse_args()
-    training.train(a.modalidad, epochs=a.epochs, batch_size=a.batch_size, disparado_por="cli", activar=a.activar)
+    training.train(a.modalidad, epochs=a.epochs, batch_size=a.batch_size, disparado_por="cli", activar=a.activar, aug_craneo=a.aug_craneo)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ Archivos de documentación en este zip:
 0. QUÉ HACE Y CÓMO ENCAJA
 ---------------------------------------------------------------------
   Paciente sube un estudio cerebral -> BACKEND (aún no existe):
-     1) guarda el ORIGINAL en Cloudflare R2: imagen (jpg/png/webp/bmp/
+     1) guarda el ORIGINAL en Neon Object Storage: imagen (jpg/png/webp/bmp/
         tiff), DICOM (.dcm), NIfTI (.nii/.nii.gz) o .zip con la serie
         DICOM. Aplica a resonancia (MRI) y tomografía (TC).
      2) crea las filas en Neon: estudios + estudio_archivos
@@ -26,13 +26,13 @@ Archivos de documentación en este zip:
        (glioma, meningioma, pituitario, metástasis, sin tumor),
        naturaleza (benigno/maligno), grado (bajo/alto) y grado OMS
        (I-IV), cada uno solo si el modelo pudo aprenderlo.
-     - Grad-CAM -> zonas dibujadas sobre la imagen (se guarda en R2) y
+     - Grad-CAM -> zonas dibujadas sobre la imagen (se guarda en Neon Storage) y
        su área (indicador de tamaño).
      - HISTORIAL: compara con los estudios anteriores del mismo
        paciente (misma modalidad) y con sus eventos clínicos (cirugía,
        quimio, radioterapia...) -> progresión / estable / reducción, y
        una proyección simple del área a 90 días.
-     - Gemma 3 redacta la explicación y las recomendaciones (opcional).
+     - El informe en lenguaje claro sale de una plantilla fija (sin IA generativa).
      - Guarda todo en Neon (detecciones, zonas, evolución, auditoría).
 
   Un modelo por MODALIDAD: "mri" y "tc". (Para TC no hay dataset
@@ -41,7 +41,7 @@ Archivos de documentación en este zip:
   Dónde vive cada cosa:
      Neon (PostgreSQL) -> memoria de Dreamur: datos, etiquetas, versiones
                           de modelo, resultados, historial
-     Cloudflare R2     -> estudios originales, overlays y PESOS de modelos
+     Neon Object Storage     -> estudios originales, overlays y PESOS de modelos
      Render            -> solo ejecuta el código (disco efímero)
      Tu PC / Colab     -> aquí se ENTRENA (en Render sería lentísimo)
 
@@ -84,7 +84,7 @@ Archivos de documentación en este zip:
    [ ] Git                    https://git-scm.com/downloads
    [ ] VS Code (opcional)     https://code.visualstudio.com/
    [ ] Driver NVIDIA al día   SOLO si entrenas con GPU NVIDIA.
-   [ ] Cuentas: Neon, Cloudflare R2, Render, Kaggle (token en
+   [ ] Cuentas: Neon, Neon Object Storage, Render, Kaggle (token en
          Settings -> API), Synapse (solo para BraTS), TCIA (solo para
          UCSF-PDGM/UPENN-GBM), Google AI Studio para la clave de Gemma
          (opcional): https://aistudio.google.com/apikey
@@ -92,7 +92,7 @@ Archivos de documentación en este zip:
  2.2 Paquetes de Python
    Servicio (requirements.txt):
      fastapi, uvicorn, python-multipart, pydantic   API web
-     boto3                                          Cloudflare R2
+     boto3                                          Neon Object Storage
      psycopg[binary]                                Neon (PostgreSQL)
      xgboost, scikit-learn, scipy, numpy, pillow    ML e imágenes
      python-dotenv                                  leer el .env
@@ -128,8 +128,8 @@ Archivos de documentación en este zip:
      DATABASE_URL, ML_API_KEY (clave larga aleatoria: la MISMA que
      usará el backend; genérala con
      python -c "import secrets; print(secrets.token_urlsafe(48))"),
-     S3_ENDPOINT (https://<account_id>.r2.cloudflarestorage.com, sin el
-     nombre del bucket), S3_REGION=auto, S3_BUCKET, S3_ACCESS_KEY_ID,
+     S3_ENDPOINT (https://br-xxxx.storage.c-9.us-east-2.aws.neon.tech, sin el
+     nombre del bucket), S3_REGION=us-east-2, S3_BUCKET, S3_ACCESS_KEY_ID,
      S3_SECRET_ACCESS_KEY, y opcional GEMMA_API_KEY.
      El .env NUNCA se sube a Git (está en .gitignore).
 
@@ -147,7 +147,7 @@ Archivos de documentación en este zip:
  3.8 Entrenar
      python -m scripts.train --modalidad mri --epochs 8
      Entrena CNN + red neuronal multi-cabeza, XGBoost, elige la mezcla
-     en validación, evalúa en PRUEBA, sube los pesos a R2 y crea una
+     en validación, evalúa en PRUEBA, sube los pesos a Neon Storage y crea una
      versión (solo se activa si no es peor que la activa).
      Primera vez: usa --epochs 2 con --limite 200 en la carga, para
      comprobar que todo funciona.
@@ -177,7 +177,7 @@ Archivos de documentación en este zip:
 ---------------------------------------------------------------------
    a) Subida: aceptar jpg/png/webp/bmp/tiff, .dcm, .nii/.nii.gz y .zip
       (hasta MAX_MB_ESTUDIO, por defecto 200 MB). Guardar el ORIGINAL
-      en R2, p. ej. estudios/pacientes/<paciente_id>/<estudio_id>/<uuid>.<ext>
+      en Neon Storage, p. ej. estudios/pacientes/<paciente_id>/<estudio_id>/<uuid>.<ext>
    b) Insertar en Neon:
         estudios (paciente_id, subida_por, origen='paciente',
                   modalidad 'mri'|'tc', secuencia opcional, fecha_estudio)
@@ -221,21 +221,21 @@ Archivos de documentación en este zip:
    d) Memoria: PyTorch + XGBoost + volúmenes consumen RAM. render.yaml
       pide el plan "standard"; si usas uno menor y se reinicia por falta
       de memoria (OOM), sube de plan o baja MAX_CORTES.
-   e) Los pesos NO van en el repositorio: se bajan de R2 y se comprueba
+   e) Los pesos NO van en el repositorio: se bajan de Neon Storage y se comprueba
       cada 60 s si hay versión nueva activa.
 
 
 6. SEGURIDAD Y PRIVACIDAD
 ---------------------------------------------------------------------
-   * Las claves de Neon y R2 se pegaron en un chat: considéralas
-     expuestas. Rota la contraseña de Neon y crea un token nuevo de R2
+   * Las claves de Neon y Neon Storage se pegaron en un chat: considéralas
+     expuestas. Rota la contraseña de Neon y crea un token nuevo de Neon Storage
      (borra el anterior) antes de publicar; los valores nuevos solo en
      tu .env y en Render.
-   * Nunca subas .env a Git. Bucket R2 PRIVADO (se entregan URL firmadas).
+   * Nunca subas .env a Git. Bucket Neon Storage PRIVADO (se entregan URL firmadas).
    * Son datos de salud: pide consentimiento y cumple la normativa de tu
      país. De DICOM el servicio descarta nombre/documento (solo lee
      fecha de estudio y modalidad), pero el archivo original guardado en
-     R2 SÍ contiene la cabecera completa: protégelo.
+     Neon Storage SÍ contiene la cabecera completa: protégelo.
    * Los datasets públicos tienen licencias y condiciones propias:
      respétalas y cítalos (la tabla dataset_fuentes las registra).
 
@@ -258,7 +258,7 @@ Archivos de documentación en este zip:
    * ESTADO DE ESTA ENTREGA: el esquema SQL se probó en PostgreSQL real
      y pasan las pruebas de lectores (imagen/ZIP), historial, adaptadores
      de datasets y zonas (pytest). El código de PyTorch/XGBoost
-     (entrenamiento, modelo), las llamadas a R2/Neon y la lectura real
+     (entrenamiento, modelo), las llamadas a Neon Storage/Neon y la lectura real
      de DICOM/NIfTI NO se pudieron ejecutar donde se escribió (sin
      PyTorch ni red). Espera corregir algún detalle en la primera
      ejecución con datos reales: empieza con --limite 200 y --epochs 2.
@@ -272,7 +272,7 @@ Archivos de documentación en este zip:
         malignidad, grado o grado_oms fuera de app/taxonomy.py.
    Archivo DICOM no se lee            -> pip install pylibjpeg
         pylibjpeg-libjpeg (DICOM comprimidos).
-   Error de credenciales en R2        -> S3_ENDPOINT sin el bucket al final.
+   Error de credenciales en Neon Storage        -> S3_ENDPOINT sin el bucket al final.
    Entrenamiento "en_curso" atascado  -> se libera solo a las 6 h, o:
         UPDATE entrenamientos SET estado='error' WHERE estado='en_curso';
 =====================================================================

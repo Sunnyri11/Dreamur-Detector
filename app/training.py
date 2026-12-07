@@ -30,12 +30,13 @@ from sklearn.model_selection import StratifiedGroupKFold, train_test_split
 from torch.utils.data import DataLoader, Dataset
 from xgboost import XGBClassifier
 
-from . import db, readers, storage
+from . import aug_craneo, db, readers, storage
 from . import taxonomy as tx
 from .config import settings
 from .model import IMG, TF_EVAL, TF_TRAIN, DreamurNet, XGBHead
 
 log = logging.getLogger("dreamur.train")
+aug_craneo_fn = aug_craneo.variar_craneo   # la bandera `aug_craneo` de train() tapa el nombre del módulo dentro de _train
 MIN_POR_CLASE = 5          # imágenes mínimas por tipo para entrenar
 MIN_ETIQ_CABEZA = 30       # etiquetas mínimas para que malignidad/grado/grado_oms tengan cabeza propia
 HEADS_XGB = ("tipo", "malignidad")
@@ -46,8 +47,8 @@ class EntrenamientoEnCurso(Exception):
 
 
 class _DS(Dataset):
-    def __init__(self, items, tf):
-        self.items, self.tf = items, tf  # items: (ruta, corte_clave, [y por cabeza])
+    def __init__(self, items, tf, pre=None):
+        self.items, self.tf, self.pre = items, tf, pre  # items: (ruta, corte_clave, [y por cabeza]); pre: aumento previo (PIL->PIL)
 
     def __len__(self):
         return len(self.items)
@@ -55,11 +56,13 @@ class _DS(Dataset):
     def __getitem__(self, i):
         ruta, corte, y = self.items[i]
         img = readers.una_imagen(Path(ruta).read_bytes(), Path(ruta).name, corte)
+        if self.pre is not None:
+            img = self.pre(img)
         return self.tf(img), torch.tensor(y, dtype=torch.long)
 
 
-def _loader(items, tf, batch_size, shuffle):
-    return DataLoader(_DS(items, tf), batch_size=batch_size, shuffle=shuffle, num_workers=0 if os.name == "nt" else 2)
+def _loader(items, tf, batch_size, shuffle, pre=None):
+    return DataLoader(_DS(items, tf, pre), batch_size=batch_size, shuffle=shuffle, num_workers=0 if os.name == "nt" else 2)
 
 
 def _pasada(net, loader, heads, device):
@@ -204,14 +207,14 @@ def estado_reciente(modalidad, n=5):
         return cur.fetchall()
 
 
-def train(modalidad, epochs=8, batch_size=32, disparado_por="manual", activar="auto", progress=print):
+def train(modalidad, epochs=8, batch_size=32, disparado_por="manual", activar="auto", progress=print, aug_craneo=False):
     """activar: 'auto' (si no es peor que el activo), 'si' o 'no'. Devuelve un resumen de la versión creada."""
     tx.validar_modalidad(modalidad)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     progress(f"Modalidad: {modalidad} · dispositivo: {device}")
     ent_id = _abrir_entrenamiento(modalidad, disparado_por)
     try:
-        return _train(modalidad, epochs, batch_size, activar, ent_id, device, progress)
+        return _train(modalidad, epochs, batch_size, activar, ent_id, device, progress, aug_craneo)
     except Exception as e:
         log.exception("Entrenamiento fallido")
         with db.cursor() as cur:
@@ -219,7 +222,7 @@ def train(modalidad, epochs=8, batch_size=32, disparado_por="manual", activar="a
         raise
 
 
-def _train(modalidad, epochs, batch_size, activar, ent_id, device, progress):
+def _train(modalidad, epochs, batch_size, activar, ent_id, device, progress, aug_craneo=False):
     with db.cursor() as cur:
         cur.execute("SELECT * FROM v_muestras_entrenables WHERE modalidad=%s", (modalidad,))
         rows = cur.fetchall()
@@ -268,11 +271,12 @@ def _train(modalidad, epochs, batch_size, activar, ent_id, device, progress):
         rutas = list(ex.map(storage.cached_path, [r["storage_key"] for r in rows]))
     items = [(rutas[i], rows[i]["corte_clave"], y[i].tolist()) for i in range(len(rows))]
     sel = lambda ix: [items[i] for i in ix]  # noqa: E731
-    ld = lambda ix, tf=TF_EVAL, sh=False: _loader(sel(ix), tf, batch_size, sh)  # noqa: E731
+    ld = lambda ix, tf=TF_EVAL, sh=False, pre=None: _loader(sel(ix), tf, batch_size, sh, pre)  # noqa: E731
 
     net = DreamurNet({h: len(c) for h, c in heads.items()}, backbone=settings.backbone, pretrained=True).to(device)
-    progress(f"Entrenando CNN ({settings.backbone}) + red neuronal multi-cabeza...")
-    net = _entrenar_red(net, ld(idx_tr, TF_TRAIN, True), ld(idx_va), y[idx_tr], heads, epochs, device, progress)
+    pre = aug_craneo_fn if aug_craneo else None
+    progress(f"Entrenando CNN ({settings.backbone}) + red neuronal multi-cabeza..." + (" [aumento cráneo sí/no ACTIVADO]" if aug_craneo else ""))
+    net = _entrenar_red(net, ld(idx_tr, TF_TRAIN, True, pre), ld(idx_va), y[idx_tr], heads, epochs, device, progress)
 
     progress("Calculando embeddings y entrenando XGBoost...")
     p_tr, e_tr, _ = _pasada(net, ld(idx_tr), heads, device)
@@ -319,7 +323,7 @@ def _train(modalidad, epochs, batch_size, activar, ent_id, device, progress):
             r[h]["xgb"] = m
         return r
 
-    metricas = {"modalidad": modalidad, "backbone": settings.backbone, "heads": heads, "etiquetas_por_cabeza": resumen,
+    metricas = {"modalidad": modalidad, "backbone": settings.backbone, "aug_craneo": bool(aug_craneo), "heads": heads, "etiquetas_por_cabeza": resumen,
                 "xgb": {h: m for h, m in xmeta.items()},
                 "val": _bloque(p_va, mezcla_va, px_va, y_va), "test": _bloque(p_te, mezcla_te, px_te, y_te)}
     ref_f1 = metricas["test"]["tipo"]["mezcla"]["f1_macro"] if "tipo" in metricas["test"] else 0.0

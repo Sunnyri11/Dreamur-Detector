@@ -32,9 +32,17 @@ TIPOS = {
     "meningioma": ("Meningioma", True, "Mayormente benigno (grado I)", "Tumor de las meninges."),
     "pituitario": ("Tumor de hipófisis (pituitario)", True, "Mayormente benigno",
                    "Adenoma de la glándula hipófisis."),
+    "tumor_sin_tipo": ("Tumor (tipo no especificado)", True, "No determinada",
+                       "Lesión marcada como tumor en un dataset que no distingue el tipo (p. ej. tomografías etiquetadas "
+                       "solo como sano / tumor)."),
     "metastasis_cerebral": ("Metástasis cerebral", True, "Maligno (cáncer de otro órgano)",
                             "Tumor secundario: células de un cáncer de otra parte del cuerpo."),
+    # NO es una clase de entrenamiento: la asigna el propio modelo cuando ve una zona sospechosa que no se parece
+    # lo bastante a ninguno de los tipos que conoce (ver Predictor.predecir). Ningún dataset puede etiquetarla.
+    "otro_no_clasificado": ("Tumor de tipo no reconocido", True, "No determinada",
+                            "Zona sospechosa que no se parece lo bastante a los tipos que el modelo conoce."),
 }
+OTRO = "otro_no_clasificado"
 
 # Malignidad implícita en el propio tipo (solo donde no hay ambigüedad).
 MALIGNIDAD_POR_TIPO = {"sin_tumor": "no_tumoral", "metastasis_cerebral": "maligno"}
@@ -53,6 +61,8 @@ def es_tumor(codigo: str) -> bool:
 def validar_etiqueta(tipo: str, malignidad=None, grado=None, grado_oms=None) -> None:
     if tipo not in TIPOS:
         raise ValueError(f"Tipo de tumor desconocido: '{tipo}'. Válidos: {list(TIPOS)}")
+    if tipo == OTRO:
+        raise ValueError(f"'{OTRO}' lo asigna el modelo al predecir; no se puede usar para etiquetar imágenes")
     if malignidad is not None and malignidad not in MALIGNIDAD:
         raise ValueError(f"Malignidad inválida: '{malignidad}'")
     if grado is not None and grado not in GRADO:
@@ -61,6 +71,23 @@ def validar_etiqueta(tipo: str, malignidad=None, grado=None, grado_oms=None) -> 
         raise ValueError(f"Grado OMS inválido: '{grado_oms}' (usa I, II, III o IV)")
     if not es_tumor(tipo) and (grado or grado_oms):
         raise ValueError(f"'{tipo}' no es un tumor: no puede tener grado")
+
+
+def evaluar_duda(probs, tipos, umbral_confianza: float, umbral_margen: float) -> dict:
+    """Decide si el modelo debe informar «tipo no reconocido» (sin reentrenar, sin inventar clases).
+
+    probs: probabilidad de cada tipo (mismo orden que `tipos`), ya promediada entre los cortes más sospechosos.
+    Devuelve: clase (la mejor del modelo), confianza, margen (1ª - 2ª), sospecha (1 - P(sin_tumor)), duda y
+    no_reconocido. Es «no reconocido» solo si HAY zona sospechosa (sospecha >= 0.5), el mejor tipo es un tumor y el
+    modelo duda: confianza baja o margen pequeño entre las dos primeras clases."""
+    orden = sorted(range(len(tipos)), key=lambda i: -probs[i])
+    mejor = orden[0]
+    conf = float(probs[mejor])
+    margen = float(probs[mejor] - probs[orden[1]]) if len(orden) > 1 else 1.0
+    sospecha = float(1 - probs[tipos.index(SIN_TUMOR)]) if SIN_TUMOR in tipos else 1.0
+    duda = conf < umbral_confianza or margen < umbral_margen
+    return {"clase": tipos[mejor], "confianza": conf, "margen": margen, "sospecha": sospecha, "duda": bool(duda),
+            "no_reconocido": bool(duda and sospecha >= 0.5 and es_tumor(tipos[mejor]))}
 
 
 def normalizar_grado_oms(texto: str | None) -> str | None:

@@ -11,6 +11,7 @@ from PIL import Image
 from app import conocimiento, history, readers, viz
 from app import taxonomy as tx
 from datasets import adapters
+from scripts import convertir_volumenes_png as cv
 
 
 def _png(path, color=100, size=(16, 16)):
@@ -217,3 +218,131 @@ def test_convertir_cheng_con_mat_clasico(tmp_path):
     assert len(filas) == 4 and filas[1].startswith("meningioma/1.png,meningioma,mri,t1c,cheng-P0")
     ms = list(adapters.manifest(tmp_path / "out", tmp_path / "out" / "manifiesto.csv"))
     assert {m.tipo for m in ms} == {"meningioma", "glioma", "pituitario"} and ms[0].secuencia == "t1c"
+
+
+def test_ct_kaggle_agrupa_pares_y_no_inventa_tipos(tmp_path):
+    from datasets import adapters
+    raiz = tmp_path / "Dataset" / "Brain Tumor CT scan Images"
+    for carpeta, nombre in (("Healthy", "ct_healthy (1)"), ("Tumor", "ct_tumor (6)")):
+        d = raiz / carpeta
+        d.mkdir(parents=True)
+        for ext in (".jpg", ".png"):
+            (d / f"{nombre}{ext}").write_bytes(b"x")
+    (tmp_path / "Dataset" / "Brain Tumor MRI images").mkdir()   # no se mezcla con la MRI
+    ms = list(adapters.ct_kaggle(tmp_path / "Dataset"))
+    assert len(ms) == 4 and {m.modalidad for m in ms} == {"tc"}
+    assert {m.tipo for m in ms} == {"sin_tumor", "tumor_sin_tipo"}
+    assert len({m.grupo_ref for m in ms if m.tipo == "tumor_sin_tipo"}) == 1   # el par comparte grupo
+    tx.validar_etiqueta("tumor_sin_tipo")
+
+
+@pytest.mark.parametrize("modo", ["calor", "caja", "infrarrojo"])
+def test_overlay_modos_visuales(modo):
+    cam = np.zeros((16, 16), dtype="float32")
+    cam[4:9, 4:9] = 1.0
+    img = Image.fromarray((np.random.default_rng(1).random((64, 64)) * 255).astype("uint8"))
+    zonas = viz.cam_to_boxes(cam)
+    for z in (zonas, []):   # con y sin zona
+        png = viz.overlay_png(img, cam, z, "Glioma 0.90", modo=modo)
+        assert Image.open(io.BytesIO(png)).size == (64, 64)
+    assert viz.overlay_png(img, cam, zonas, "x", modo="inventado")  # modo desconocido cae al de calor
+
+
+# ---------------------------------------------------------------- tipo «no reconocido» (sin reentrenar)
+TIPOS_MODELO = ["glioma", "meningioma", "metastasis_cerebral", "pituitario", "sin_tumor"]
+
+
+def test_otro_no_clasificado_no_es_clase_de_entrenamiento():
+    assert tx.OTRO in tx.TIPOS and tx.es_tumor(tx.OTRO)
+    with pytest.raises(ValueError):
+        tx.validar_etiqueta(tx.OTRO)
+    conocimiento.info_tipo(tx.OTRO)   # tiene texto de informe
+
+
+def test_duda_con_zona_sospechosa_es_no_reconocido():
+    # glioma 0.45 / meningioma 0.30 / sin_tumor 0.05 ...: confianza baja y zona sospechosa
+    r = tx.evaluar_duda([0.45, 0.30, 0.10, 0.10, 0.05], TIPOS_MODELO, 0.60, 0.15)
+    assert r["clase"] == "glioma" and r["duda"] and r["no_reconocido"] and r["sospecha"] == pytest.approx(0.95)
+
+
+def test_seguro_no_se_reetiqueta():
+    r = tx.evaluar_duda([0.90, 0.04, 0.03, 0.02, 0.01], TIPOS_MODELO, 0.60, 0.15)
+    assert not r["duda"] and not r["no_reconocido"]
+
+
+def test_margen_pequeno_cuenta_como_duda():
+    r = tx.evaluar_duda([0.42, 0.40, 0.08, 0.06, 0.04], TIPOS_MODELO, 0.30, 0.15)   # confianza OK pero duda entre dos
+    assert r["duda"] and r["no_reconocido"]
+
+
+def test_duda_pero_probablemente_sano_no_inventa_tumor():
+    # el modelo duda, pero lo más probable es 'sin_tumor': NO se convierte en tumor no reconocido
+    r = tx.evaluar_duda([0.10, 0.05, 0.05, 0.05, 0.50] , TIPOS_MODELO, 0.60, 0.15)
+    assert r["duda"] and r["clase"] == "sin_tumor" and not r["no_reconocido"]
+
+
+# ---------------------------------------------------------------- conversor de volúmenes a PNG
+def test_seleccionar_cortes_separados_y_con_lesion():
+    area = np.array([0, 5, 50, 80, 75, 10, 0, 60, 90, 0])
+    k = cv.seleccionar_cortes(area, 3, min_area=30, separacion=3)
+    assert k == sorted(k) and len(k) == 2          # 8 y 3 (4 y 2 están pegados al 3; 7 al 8)
+    assert set(k) == {3, 8} and all(area[i] >= 30 for i in k)
+    assert cv.seleccionar_cortes(np.zeros(5), 3, 30, 3) == []
+
+
+def test_tokens_y_prioridad():
+    sec = "t1ce,t1c,t1_gd,gd".split(",")
+    assert cv.prioridad("BraTS20_001_t1ce.nii.gz", sec) == 0
+    assert cv.prioridad("T1_GD.nii.gz", sec) == 2
+    assert cv.prioridad("flair.nii.gz", sec) is None
+    assert cv.tiene_token("Mets_005_seg.nii.gz", cv.TOKENS_SEG) and not cv.tiene_token("t1_gd.nii.gz", cv.TOKENS_SEG)
+
+
+def test_descubrir_casos_brats_y_carpetas_anidadas(tmp_path):
+    for caso in ("A001", "A002"):
+        d = tmp_path / "train" / caso
+        d.mkdir(parents=True)
+        for f in (f"{caso}_t1ce.nii.gz", f"{caso}_flair.nii.gz", f"{caso}_seg.nii.gz"):
+            (d / f).write_bytes(b"x")
+    d = tmp_path / "train" / "B007"
+    (d / "image").mkdir(parents=True)
+    (d / "seg").mkdir()
+    (d / "image" / "t1_gd.nii.gz").write_bytes(b"x")
+    (d / "image" / "flair.nii.gz").write_bytes(b"x")
+    (d / "seg" / "mask.nii.gz").write_bytes(b"x")
+    casos = cv.descubrir_auto(tmp_path, cv.SECUENCIAS_DEFECTO.split(","))
+    ids = {c[0]: c for c in casos}
+    assert len(casos) == 3
+    assert ids["train_A001"][1].name == "A001_t1ce.nii.gz" and ids["train_A001"][2].name == "A001_seg.nii.gz"
+    assert ids["train_B007"][1].name == "t1_gd.nii.gz" and ids["train_B007"][2].name == "mask.nii.gz"
+
+
+def test_conversion_completa_con_volumenes_falsos(tmp_path, monkeypatch):
+    root = tmp_path / "ds"
+    (root / "M1").mkdir(parents=True)
+    (root / "M1" / "t1_gd.nii.gz").write_bytes(b"x")
+    (root / "M1" / "seg.nii.gz").write_bytes(b"x")
+    vol = np.random.default_rng(0).uniform(1, 1000, (64, 64, 20)).astype(np.float32)
+    seg = np.zeros((64, 64, 20), dtype=np.float32)
+    seg[20:40, 20:40, 5] = 1
+    seg[22:38, 22:38, 14] = 1
+    monkeypatch.setattr(cv, "_cargar", lambda p: seg if "seg" in p.name else vol)
+    monkeypatch.setattr("sys.argv", ["x", "--root", str(root), "--destino", str(tmp_path / "out"), "--tipo",
+                                     "metastasis_cerebral", "--cortes", "2", "--separacion", "3"])
+    cv.main()
+    filas = list(__import__("csv").DictReader(open(tmp_path / "out" / "manifiesto.csv", encoding="utf-8")))
+    assert [f["tipo"] for f in filas] == ["metastasis_cerebral"] * 2
+    assert {f["grupo_ref"] for f in filas} == {"M1"} and {f["secuencia"] for f in filas} == {"t1c"}
+    assert all((tmp_path / "out" / f["ruta"]).exists() for f in filas)
+    # el manifiesto es válido para el adaptador de ingesta
+    ms = list(adapters.manifest(tmp_path / "out", tmp_path / "out" / "manifiesto.csv"))
+    assert len(ms) == 2 and ms[0].malignidad == "maligno"
+
+
+def test_fraccion_anillo_distingue_cabeza_de_cerebro_solo():
+    sin = np.zeros((128, 128), np.uint8)
+    yy, xx = np.mgrid[0:128, 0:128]
+    sin[((xx - 64) ** 2 + (yy - 64) ** 2) < 40 ** 2] = 200          # solo cerebro, nada fuera
+    con = sin.copy()
+    con[(((xx - 64) ** 2 + (yy - 64) ** 2) > 52 ** 2) & (((xx - 64) ** 2 + (yy - 64) ** 2) < 60 ** 2)] = 120   # «cráneo»
+    assert cv.fraccion_anillo(sin) < 0.01 < 0.1 < cv.fraccion_anillo(con)
