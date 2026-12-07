@@ -7,3 +7,9 @@ __pycache__/
 *.nii
 *.nii.gz
 *.dcm
+
+# Secretos y archivos locales
+*.env
+!.env.example
+*.zip
+*.rar
