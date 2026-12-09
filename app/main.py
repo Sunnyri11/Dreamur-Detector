@@ -109,8 +109,11 @@ def predecir(archivo: UploadFile = File(...), modalidad: str = Form("mri"), modo
     informe = conocimiento.informe_base(pred, None)
     indices = meta.get("indices") or [0]
     rep_pos = min(pred["corte_representativo"], len(indices) - 1)
+    # Corte representativo sin calor (para alternar con el mapa de calor) y miniaturas de los cortes analizados.
+    corte_b64, miniaturas = viz.vistas_estudio(cortes, indices, pred["corte_representativo"])
     return {"modelo_version": predictor.version, "modalidad": dom, "archivo": meta, "resultado": _publico(pred),
-            "corte_original": indices[rep_pos], "zonas": zonas, "informe": informe, "overlay_base64": viz.a_base64(png)}
+            "corte_original": indices[rep_pos], "zonas": zonas, "informe": informe, "overlay_base64": viz.a_base64(png),
+            "corte_base64": corte_b64, "miniaturas": miniaturas}
 
 @app.post("/predict")
 def predict_compat(file: UploadFile = File(...), region: str = Form("cerebro"), modalidad: str = Form("mri"),
@@ -139,6 +142,8 @@ def predict_compat(file: UploadFile = File(...), region: str = Form("cerebro"), 
         "cortes_analizados": len(res["archivo"].get("indices", [])) or 1,
         "corte_representativo": res["corte_original"],
         "overlay_base64": res["overlay_base64"],
+        "corte_base64": res["corte_base64"],
+        "miniaturas": res["miniaturas"],
         # Datos para explicar el hallazgo (el backend los guarda y el visor 3D los muestra al tocar el tumor).
         "malignidad": (pred.get("malignidad") or {}).get("clase"),
         "malignidad_fuente": (pred.get("malignidad") or {}).get("fuente"),

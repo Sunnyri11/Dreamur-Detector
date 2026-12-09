@@ -117,6 +117,37 @@ def overlay_png(img: Image.Image, cam: np.ndarray, zonas: list[dict], etiqueta: 
     return buf.getvalue()
 
 
+def imagen_png(img: Image.Image, max_lado: int = 768) -> bytes:
+    """El corte tal cual (sin calor ni cajas), al mismo tamaño que usa overlay_png, para poder alternar entre ambos."""
+    img = img.convert("RGB")
+    if max(img.size) > max_lado:
+        k = max_lado / max(img.size)
+        img = img.resize((max(1, int(img.width * k)), max(1, int(img.height * k))), Image.BICUBIC)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+def miniatura_jpeg(img: Image.Image, lado: int = 384, calidad: int = 80) -> bytes:
+    """Miniatura JPEG de un corte (para mostrar la tira de cortes analizados)."""
+    t = img.convert("RGB")
+    t.thumbnail((lado, lado))
+    buf = io.BytesIO()
+    t.save(buf, format="JPEG", quality=calidad)
+    return buf.getvalue()
+
+
+def vistas_estudio(cortes: list, indices: list[int], rep: int) -> tuple[str, list[dict]]:
+    """(corte representativo sin calor en base64, miniaturas de cada corte analizado).
+    Las miniaturas solo se devuelven si hay más de un corte; `indices` son los índices dentro del archivo original."""
+    corte_b64 = a_base64(imagen_png(cortes[rep]))
+    minis = []
+    if len(cortes) > 1:
+        for pos, c in enumerate(cortes):
+            minis.append({"indice": indices[min(pos, len(indices) - 1)], "base64": a_base64(miniatura_jpeg(c))})
+    return corte_b64, minis
+
+
 def area_total(zonas: list[dict]) -> float:
     """Suma de áreas normalizadas (0-1) de las zonas: sirve para seguir si crece o se reduce entre estudios."""
     return float(min(1.0, sum(z["ancho"] * z["alto"] for z in zonas)))
